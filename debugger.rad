@@ -1,0 +1,8 @@
+// raddbg 0.9.29 project file
+
+target:
+{
+  executable: "build/win32_handmade.exe"
+  working_directory: "resources/"
+  enabled: 1
+}
