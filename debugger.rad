@@ -3,6 +3,6 @@
 target:
 {
   executable: "build/win32_handmade.exe"
-  working_directory: "resources/"
+  working_directory: resources
   enabled: 1
 }
