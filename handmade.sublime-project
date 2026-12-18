@@ -11,7 +11,7 @@
 			"name": "Handmade Hero",
 			"working_dir": "$project_path",
 			// This makes sublime able to jump to build errors.
-			"file_regex": "^(.+)\\(([0-9]+):([0-9]+)\\) (.+)$",
+			"file_regex": "([A-Z].*)\\(([0-9]+)\\)|(error.*)",
 
 			"windows": {
 				"shell_cmd": "build.bat run",
