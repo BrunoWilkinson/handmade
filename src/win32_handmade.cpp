@@ -69,9 +69,7 @@ internal void win32_display_buffer_in_window(
     HDC device_context,
     int window_width,
     int window_height,
-    win32_offscreen_buffer* buffer,
-    LONG x, LONG y,
-    LONG width, LONG height);
+    win32_offscreen_buffer* buffer);
 internal void render_weird_gradient(win32_offscreen_buffer* buffer, int x_offset, int y_offset);
 internal win32_window_size win32_get_window_size(HWND window_handle);
 
@@ -174,9 +172,7 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         win32_display_buffer_in_window(
             device_context,
             window_size.width, window_size.height,
-            &g_back_buffer, 
-            0, 0,
-            window_size.width, window_size.height);
+            &g_back_buffer);
 
         ++x_offset;
     }
@@ -243,18 +239,11 @@ LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_pa
         case WM_PAINT: {
             PAINTSTRUCT Paint;
             HDC device_context = BeginPaint(window_handle, &Paint);
-            LONG x = Paint.rcPaint.left;
-            LONG y = Paint.rcPaint.top;
-            LONG width = Paint.rcPaint.right - Paint.rcPaint.left;
-            LONG height = Paint.rcPaint.bottom - Paint.rcPaint.top;
-
             win32_window_size window_size = win32_get_window_size(window_handle);
             win32_display_buffer_in_window(
                 device_context, 
                 window_size.width, window_size.height,
-                &g_back_buffer, 
-                x, y,
-                width, height);
+                &g_back_buffer);
             EndPaint(window_handle, &Paint);
         } break;
 
@@ -312,9 +301,7 @@ internal void win32_display_buffer_in_window(
     HDC device_context,
     int window_width,
     int window_height,
-    win32_offscreen_buffer* buffer,
-    LONG x, LONG y,
-    LONG width, LONG height) {
+    win32_offscreen_buffer* buffer) {
 /*
 int StretchDIBits(
   [in] HDC              hdc,
