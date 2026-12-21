@@ -17,12 +17,12 @@ typedef int32_t int32;
 typedef int64_t int64;
 
 struct win32_offscreen_buffer {
+    // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
     BITMAPINFO info;
     void* memory;
     int height;
     int width;
     int pitch;
-    int bytes_per_pixel;
 };
 
 struct win32_window_size {
@@ -275,7 +275,8 @@ internal void win32_resize_dib_section(win32_offscreen_buffer* buffer, LONG widt
 
     buffer->width = width;
     buffer->height = height;
-    buffer->bytes_per_pixel = 4;
+
+    int bytes_per_pixel = 4;
 
     /*
         NOTE: when the biHeight field is negative, this is the clue to
@@ -290,9 +291,9 @@ internal void win32_resize_dib_section(win32_offscreen_buffer* buffer, LONG widt
     buffer->info.bmiHeader.biBitCount = 32;
     buffer->info.bmiHeader.biCompression = BI_RGB;
 
-    int bitmap_memory_size = (buffer->width * buffer->height) * buffer->bytes_per_pixel;
+    int bitmap_memory_size = (buffer->width * buffer->height) * bytes_per_pixel;
     buffer->memory = VirtualAlloc(0, bitmap_memory_size, MEM_COMMIT, PAGE_READWRITE);
-    buffer->pitch = buffer->width * buffer->bytes_per_pixel;
+    buffer->pitch = buffer->width * bytes_per_pixel;
 
     // TODO: probably want to clear to black
 }
