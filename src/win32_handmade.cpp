@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <stdint.h>
 #include <xinput.h>
+#include <dsound.h>
 
 #define internal static
 #define local_persist static
@@ -15,6 +16,8 @@ typedef int8_t  int8;
 typedef int16_t int16;
 typedef int32_t int32;
 typedef int64_t int64;
+
+typedef int32 bool32;
 
 struct win32_offscreen_buffer {
     // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
@@ -51,15 +54,92 @@ global_variable xinput_set_state* XInputSetState_ = xinput_set_state_stub;
 internal void win32_load_xinput() {
     HMODULE xinput_lib = LoadLibrary("xinput1_4.dll");
     if (!xinput_lib) {
+        // TODO: logging
         xinput_lib = LoadLibrary("xinput1_3.dll");
     }
     if (!xinput_lib) {
+        // TODO: logging
         xinput_lib = LoadLibrary("input9_1_0.dll");
     }
+    if (!xinput_lib) {
+        // TODO: logging
+        return;
+    }
 
-    if (xinput_lib) {
-        XInputGetState = (xinput_get_state*)GetProcAddress(xinput_lib, "XInputGetState");
-        XInputSetState = (xinput_set_state*)GetProcAddress(xinput_lib, "XInputSetState");
+    XInputGetState = (xinput_get_state*)GetProcAddress(xinput_lib, "XInputGetState");
+    if (!XInputGetState) {
+        // TODO: logging
+        XInputGetState = xinput_get_state_stub;
+    }
+    XInputSetState = (xinput_set_state*)GetProcAddress(xinput_lib, "XInputSetState");
+    if (!XInputSetState) {
+        // TODO: logging
+        XInputSetState = xinput_set_state_stub;
+    }
+}
+
+#define DSOUND_CREATE(name) HRESULT WINAPI name(LPCGUID pcGuidDevice, LPDIRECTSOUND *ppDS, LPUNKNOWN pUnkOuter)
+typedef DSOUND_CREATE(dsound_create);
+
+#define DSOUND
+
+internal void win32_init_dsound(HWND window_handle, int32 sample_per_second, int32 buffer_size) {
+    HMODULE dsound_lib = LoadLibrary("dsound.dll");
+    if (!dsound_lib) {
+        // TODO: logging
+        return;
+    }
+
+    dsound_create* DirectSoundCreate = (dsound_create*)GetProcAddress(dsound_lib, "DirectSoundCreate");
+    if (!DirectSoundCreate) {
+        // TODO: logging
+        return;
+    }
+
+    LPDIRECTSOUND direct_sound;
+    if (!SUCCEEDED(DirectSoundCreate(0, &direct_sound, 0))) {
+        // TODO: logging
+        return;
+    }
+
+    if (!SUCCEEDED(direct_sound->SetCooperativeLevel(window_handle, DSSCL_PRIORITY))) {
+        // TODO: logging
+        return;
+    }
+
+    DSBUFFERDESC primary_buffer_description = {};
+    primary_buffer_description.dwSize = sizeof(primary_buffer_description);
+    primary_buffer_description.dwFlags = DSBCAPS_PRIMARYBUFFER;
+
+    LPDIRECTSOUNDBUFFER primary_buffer;
+    if (!SUCCEEDED(direct_sound->CreateSoundBuffer(&primary_buffer_description, &primary_buffer, 0))) {
+        // TODO: logging
+        return;
+    }
+
+    WAVEFORMATEX wave_format = {};
+    wave_format.wFormatTag = WAVE_FORMAT_PCM;
+    wave_format.nChannels = 2;
+    wave_format.wBitsPerSample = 16;
+    wave_format.nSamplesPerSec = sample_per_second;
+    wave_format.nBlockAlign = (wave_format.nChannels * wave_format.wBitsPerSample) / 8;
+    wave_format.nAvgBytesPerSec = wave_format.nSamplesPerSec * wave_format.nBlockAlign;
+    wave_format.cbSize = 0;
+    if (!SUCCEEDED(primary_buffer->SetFormat(&wave_format))) {
+        // TODO: logging
+        return;
+    }
+
+    DSBUFFERDESC secondary_buffer_description = {};
+    secondary_buffer_description.dwSize = sizeof(secondary_buffer_description);
+    secondary_buffer_description.dwFlags = 0;
+    secondary_buffer_description.dwBufferBytes = buffer_size;
+    secondary_buffer_description.lpwfxFormat = &wave_format;
+
+    LPDIRECTSOUNDBUFFER secondary_buffer;
+    if (!SUCCEEDED(direct_sound->CreateSoundBuffer(&secondary_buffer_description, &secondary_buffer, 0))) {
+        // TODO: logging
+        return;
     }
 }
 
@@ -109,6 +189,8 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     if (window_handle == NULL) {
         // TODO: logging
     }
+
+    win32_init_dsound(window_handle, 48000, 4800 * sizeof(int16) * 2);
 
     HDC device_context = GetDC(window_handle);
     g_game_running = true;
@@ -234,6 +316,11 @@ LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_pa
             } else if (vk_code == VK_SPACE) {
 
             }
+
+            bool32 alt_key_is_down = l_param & (1 << 29);
+            if (vk_code == VK_F4 && alt_key_is_down) {
+                g_game_running = false;
+            }
         } break;
 
         case WM_PAINT: {
@@ -292,7 +379,7 @@ internal void win32_resize_dib_section(win32_offscreen_buffer* buffer, LONG widt
     buffer->info.bmiHeader.biCompression = BI_RGB;
 
     int bitmap_memory_size = (buffer->width * buffer->height) * bytes_per_pixel;
-    buffer->memory = VirtualAlloc(0, bitmap_memory_size, MEM_COMMIT, PAGE_READWRITE);
+    buffer->memory = VirtualAlloc(0, bitmap_memory_size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
     buffer->pitch = buffer->width * bytes_per_pixel;
 
     // TODO: probably want to clear to black
@@ -303,37 +390,13 @@ internal void win32_display_buffer_in_window(
     int window_width,
     int window_height,
     win32_offscreen_buffer* buffer) {
-/*
-int StretchDIBits(
-  [in] HDC              hdc,
-  [in] int              xDest,
-  [in] int              yDest,
-  [in] int              DestWidth,
-  [in] int              DestHeight,
-  [in] int              xSrc,
-  [in] int              ySrc,
-  [in] int              SrcWidth,
-  [in] int              SrcHeight,
-  [in] const VOID       *lpBits,
-  [in] const BITMAPINFO *lpbmi,
-  [in] UINT             iUsage,
-  [in] DWORD            rop
-);
-*/
+
     // TODO: aspect ratio correction
     StretchDIBits(device_context,
         0, 0, window_width, window_height,
         0, 0, buffer->width, buffer->height,
         buffer->memory, &buffer->info,
         DIB_RGB_COLORS, SRCCOPY);
-
-    /*
-    StretchDIBits(device_context,
-        x, y, width, height,
-        x, y, width, height,
-        bitmap_memory, &bitmap_info,
-        DIB_RGB_COLORS, SRCCOPY);
-    */
 }
 
 internal void render_weird_gradient(win32_offscreen_buffer* buffer, int x_offset, int y_offset) {
