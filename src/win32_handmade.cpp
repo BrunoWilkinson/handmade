@@ -80,8 +80,7 @@ internal void win32_load_xinput() {
 
 #define DSOUND_CREATE(name) HRESULT WINAPI name(LPCGUID pcGuidDevice, LPDIRECTSOUND *ppDS, LPUNKNOWN pUnkOuter)
 typedef DSOUND_CREATE(dsound_create);
-
-#define DSOUND
+LPDIRECTSOUNDBUFFER g_secondary_buffer;
 
 internal void win32_init_dsound(HWND window_handle, int32 sample_per_second, int32 buffer_size) {
     HMODULE dsound_lib = LoadLibrary("dsound.dll");
@@ -136,8 +135,7 @@ internal void win32_init_dsound(HWND window_handle, int32 sample_per_second, int
     secondary_buffer_description.dwBufferBytes = buffer_size;
     secondary_buffer_description.lpwfxFormat = &wave_format;
 
-    LPDIRECTSOUNDBUFFER secondary_buffer;
-    if (!SUCCEEDED(direct_sound->CreateSoundBuffer(&secondary_buffer_description, &secondary_buffer, 0))) {
+    if (!SUCCEEDED(direct_sound->CreateSoundBuffer(&secondary_buffer_description, &g_secondary_buffer, 0))) {
         // TODO: logging
         return;
     }
@@ -190,12 +188,27 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         // TODO: logging
     }
 
-    win32_init_dsound(window_handle, 48000, 4800 * sizeof(int16) * 2);
 
     HDC device_context = GetDC(window_handle);
     g_game_running = true;
+
+    // NOTE: Graphics test
     int x_offset = 0;
     int y_offset = 0;
+
+    // NOTE: Sound test
+    int sample_per_seconds = 48000;
+    int tone_hz = 256;
+    int tone_volume = 3000;
+    int square_wave_period = sample_per_seconds / tone_hz;
+    int half_square_wave_period = square_wave_period / 2;
+    int bytes_per_sample = sizeof(int16) * 2;
+    int32 secondary_buffer_size = sample_per_seconds * bytes_per_sample;
+    uint32 running_sample_index = 0;
+
+    win32_init_dsound(window_handle, sample_per_seconds, secondary_buffer_size);
+    bool32 sound_is_playing = false;
+
     while (g_game_running) {
         MSG message;
         while(PeekMessage(&message, NULL, 0, 0, PM_REMOVE)) {
@@ -250,6 +263,56 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         }
 
         render_weird_gradient(&g_back_buffer, x_offset, y_offset);
+
+        // NOTE: DirectSound output test
+        DWORD play_cursor;
+        DWORD write_cursor;
+        if (SUCCEEDED(g_secondary_buffer->GetCurrentPosition(&play_cursor, &write_cursor))) {
+            DWORD byte_to_lock = running_sample_index * bytes_per_sample % secondary_buffer_size;
+            DWORD bytes_to_write;
+            if (byte_to_lock == play_cursor) {
+                bytes_to_write = secondary_buffer_size;
+            } else if (byte_to_lock > play_cursor) {
+                bytes_to_write = secondary_buffer_size - byte_to_lock;
+                bytes_to_write += play_cursor;
+            } else {
+                bytes_to_write = play_cursor - byte_to_lock;
+            }
+
+            VOID* region1;
+            DWORD region1_size;
+            VOID* region2;
+            DWORD region2_size;
+            if (SUCCEEDED(g_secondary_buffer->Lock(
+                byte_to_lock, bytes_to_write,
+                &region1, &region1_size,
+                &region2, &region2_size,
+                0))) {
+                int16* sample_out = (int16*)region1;
+                DWORD region1_sample_count = region1_size / bytes_per_sample;
+                for (DWORD sample_index = 0; sample_index < region1_sample_count; ++sample_index) {
+                    int16 sample_value = ((running_sample_index++ / half_square_wave_period) % 2) ? tone_volume : -tone_volume;
+                    *sample_out++ = sample_value;
+                    *sample_out++ = sample_value;
+                }
+
+                sample_out = (int16*)region2;
+                DWORD region2_sample_count = region2_size / bytes_per_sample;
+                for (DWORD sample_index = 0; sample_index < region2_sample_count; ++sample_index) {
+                    int16 sample_value = ((running_sample_index++ / half_square_wave_period) % 2) ? tone_volume : -tone_volume;
+                    *sample_out++ = sample_value;
+                    *sample_out++ = sample_value;
+                }
+
+                g_secondary_buffer->Unlock(region1, region1_size, region2, region2_size);
+            }
+        }
+
+        if (!sound_is_playing) {
+            g_secondary_buffer->Play(0, 0, DSBPLAY_LOOPING);
+            sound_is_playing = true;
+        }
+
         win32_window_size window_size = win32_get_window_size(window_handle);
         win32_display_buffer_in_window(
             device_context,
