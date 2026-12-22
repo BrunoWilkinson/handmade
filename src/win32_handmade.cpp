@@ -2,10 +2,13 @@
 #include <stdint.h>
 #include <xinput.h>
 #include <dsound.h>
+#include <math.h>
 
 #define internal static
 #define local_persist static
 #define global_variable static
+
+#define PI32 3.141592653589
 
 typedef uint8_t  uint8;
 typedef uint16_t uint16;
@@ -16,8 +19,10 @@ typedef int8_t  int8;
 typedef int16_t int16;
 typedef int32_t int32;
 typedef int64_t int64;
-
 typedef int32 bool32;
+
+typedef float real32 ;
+typedef double real64 ;
 
 struct win32_offscreen_buffer {
     // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
@@ -31,6 +36,18 @@ struct win32_offscreen_buffer {
 struct win32_window_size {
     int width;
     int height;
+};
+
+struct Win32SoundOutput {
+    int sample_per_seconds;
+    int tone_hz;
+    int tone_volume;
+    int wave_period;
+    int bytes_per_sample;
+    int32 secondary_buffer_size;
+    uint32 running_sample_index;
+    real32 t_sine;
+    int latency_sample_count;
 };
 
 // NOTE: XInputGetState
@@ -150,6 +167,7 @@ internal void win32_display_buffer_in_window(
     win32_offscreen_buffer* buffer);
 internal void render_weird_gradient(win32_offscreen_buffer* buffer, int x_offset, int y_offset);
 internal win32_window_size win32_get_window_size(HWND window_handle);
+internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte_to_lock, DWORD bytes_to_write);
 
 // TODO: This is a global for now
 global_variable bool g_game_running;
@@ -197,17 +215,19 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     int y_offset = 0;
 
     // NOTE: Sound test
-    int sample_per_seconds = 48000;
-    int tone_hz = 256;
-    int tone_volume = 3000;
-    int square_wave_period = sample_per_seconds / tone_hz;
-    int half_square_wave_period = square_wave_period / 2;
-    int bytes_per_sample = sizeof(int16) * 2;
-    int32 secondary_buffer_size = sample_per_seconds * bytes_per_sample;
-    uint32 running_sample_index = 0;
+    Win32SoundOutput sound_output = {};
+    sound_output.sample_per_seconds = 48000;
+    sound_output.tone_hz = 256;
+    sound_output.tone_volume = 3000;
+    sound_output.wave_period = sound_output.sample_per_seconds / sound_output.tone_hz;
+    sound_output.bytes_per_sample = sizeof(int16) * 2;
+    sound_output.latency_sample_count = sound_output.sample_per_seconds / 15;
+    sound_output.secondary_buffer_size = sound_output.sample_per_seconds * sound_output.bytes_per_sample;
+    sound_output.running_sample_index = 0;
 
-    win32_init_dsound(window_handle, sample_per_seconds, secondary_buffer_size);
-    bool32 sound_is_playing = false;
+    win32_init_dsound(window_handle, sound_output.sample_per_seconds, sound_output.secondary_buffer_size);
+    win32_fill_sound_buffer(&sound_output, 0, sound_output.latency_sample_count * sound_output.bytes_per_sample);
+    g_secondary_buffer->Play(0, 0, DSBPLAY_LOOPING);
 
     while (g_game_running) {
         MSG message;
@@ -245,8 +265,13 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
                 int16 stick_x = gamepad->sThumbLX;
                 int16 stick_y = gamepad->sThumbLY;
 
+                x_offset += stick_x / 8192;
+                y_offset += stick_y / 8192;
+
+                sound_output.tone_hz = 512 + (int)(256.0f * ((real32)stick_y / 3000.0f));
+                sound_output.wave_period = sound_output.sample_per_seconds / sound_output.tone_hz;
+
                 if (button_a) {
-                    y_offset += 2;
                     XINPUT_VIBRATION controller_vibration;
                     controller_vibration.wLeftMotorSpeed = 60000;
                     controller_vibration.wRightMotorSpeed = 60000;
@@ -268,49 +293,19 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         DWORD play_cursor;
         DWORD write_cursor;
         if (SUCCEEDED(g_secondary_buffer->GetCurrentPosition(&play_cursor, &write_cursor))) {
-            DWORD byte_to_lock = running_sample_index * bytes_per_sample % secondary_buffer_size;
+            DWORD byte_to_lock = (sound_output.running_sample_index * sound_output.bytes_per_sample) % sound_output.secondary_buffer_size;
+            DWORD target_cursor = 
+                (play_cursor + (sound_output.latency_sample_count * sound_output.bytes_per_sample)) % sound_output.secondary_buffer_size;
             DWORD bytes_to_write;
-            if (byte_to_lock == play_cursor) {
-                bytes_to_write = secondary_buffer_size;
-            } else if (byte_to_lock > play_cursor) {
-                bytes_to_write = secondary_buffer_size - byte_to_lock;
-                bytes_to_write += play_cursor;
+            // TODO: we need a more accurate check than byte_to_lock == play_cursor
+            if (byte_to_lock > target_cursor) {
+                bytes_to_write = sound_output.secondary_buffer_size - byte_to_lock;
+                bytes_to_write += target_cursor;
             } else {
-                bytes_to_write = play_cursor - byte_to_lock;
+                bytes_to_write = target_cursor - byte_to_lock;
             }
 
-            VOID* region1;
-            DWORD region1_size;
-            VOID* region2;
-            DWORD region2_size;
-            if (SUCCEEDED(g_secondary_buffer->Lock(
-                byte_to_lock, bytes_to_write,
-                &region1, &region1_size,
-                &region2, &region2_size,
-                0))) {
-                int16* sample_out = (int16*)region1;
-                DWORD region1_sample_count = region1_size / bytes_per_sample;
-                for (DWORD sample_index = 0; sample_index < region1_sample_count; ++sample_index) {
-                    int16 sample_value = ((running_sample_index++ / half_square_wave_period) % 2) ? tone_volume : -tone_volume;
-                    *sample_out++ = sample_value;
-                    *sample_out++ = sample_value;
-                }
-
-                sample_out = (int16*)region2;
-                DWORD region2_sample_count = region2_size / bytes_per_sample;
-                for (DWORD sample_index = 0; sample_index < region2_sample_count; ++sample_index) {
-                    int16 sample_value = ((running_sample_index++ / half_square_wave_period) % 2) ? tone_volume : -tone_volume;
-                    *sample_out++ = sample_value;
-                    *sample_out++ = sample_value;
-                }
-
-                g_secondary_buffer->Unlock(region1, region1_size, region2, region2_size);
-            }
-        }
-
-        if (!sound_is_playing) {
-            g_secondary_buffer->Play(0, 0, DSBPLAY_LOOPING);
-            sound_is_playing = true;
+            win32_fill_sound_buffer(&sound_output, byte_to_lock, bytes_to_write);
         }
 
         win32_window_size window_size = win32_get_window_size(window_handle);
@@ -486,4 +481,45 @@ internal win32_window_size win32_get_window_size(HWND window_handle) {
         client_rect.right - client_rect.left,
         client_rect.bottom - client_rect.top
     };
+}
+
+internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte_to_lock, DWORD bytes_to_write) {
+    VOID* region1;
+    DWORD region1_size;
+    VOID* region2;
+    DWORD region2_size;
+    if (!SUCCEEDED(g_secondary_buffer->Lock(
+        byte_to_lock, bytes_to_write,
+        &region1, &region1_size,
+        &region2, &region2_size,
+        0))) {
+        // TODO: logging
+        return;
+    }
+
+    int16* sample_out = (int16*)region1;
+    DWORD region1_sample_count = region1_size / sound_output->bytes_per_sample;
+    for (DWORD sample_index = 0; sample_index < region1_sample_count; ++sample_index) {
+        real32 sine_value = sinf(sound_output->t_sine);
+        int16 sample_value = (int16)(sine_value * sound_output->tone_volume);
+        *sample_out++ = sample_value;
+        *sample_out++ = sample_value;
+
+        sound_output->t_sine += 2.0f * PI32 * 1.0f / (real32)sound_output->wave_period;
+        ++sound_output->running_sample_index;
+    }
+
+    sample_out = (int16*)region2;
+    DWORD region2_sample_count = region2_size / sound_output->bytes_per_sample;
+    for (DWORD sample_index = 0; sample_index < region2_sample_count; ++sample_index) {
+        real32 sine_value = sinf(sound_output->t_sine);
+        int16 sample_value = (int16)(sine_value * sound_output->tone_volume);
+        *sample_out++ = sample_value;
+        *sample_out++ = sample_value;
+
+        sound_output->t_sine += 2.0f * PI32 * 1.0f / (real32)sound_output->wave_period;
+        ++sound_output->running_sample_index;
+    }
+
+    g_secondary_buffer->Unlock(region1, region1_size, region2, region2_size);
 }
