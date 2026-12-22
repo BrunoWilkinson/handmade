@@ -2,6 +2,8 @@
 #include <stdint.h>
 #include <xinput.h>
 #include <dsound.h>
+#include <stdio.h>
+// TODO: implement sine ourselves
 #include <math.h>
 
 #define internal static
@@ -185,8 +187,12 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     window_class.hInstance = instance;
     window_class.lpszClassName = "HandmadeHeroWindowClass";
 
+    LARGE_INTEGER performance_count_frequency;
+    QueryPerformanceFrequency(&performance_count_frequency);
+
     if (!RegisterClass(&window_class)) {
-      // TODO: logging
+        // TODO: logging
+        return 0;
     }
 
     HWND window_handle = CreateWindowEx(
@@ -205,7 +211,6 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     if (window_handle == NULL) {
         // TODO: logging
     }
-
 
     HDC device_context = GetDC(window_handle);
     g_game_running = true;
@@ -229,7 +234,16 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     win32_fill_sound_buffer(&sound_output, 0, sound_output.latency_sample_count * sound_output.bytes_per_sample);
     g_secondary_buffer->Play(0, 0, DSBPLAY_LOOPING);
 
+    LARGE_INTEGER last_counter;
+    QueryPerformanceCounter(&last_counter);
+
+    int64 last_cycle_count = __rdtsc();
+
     while (g_game_running) {
+        LARGE_INTEGER begin_counter;
+        QueryPerformanceCounter(&begin_counter);
+        begin_counter.QuadPart;
+
         MSG message;
         while(PeekMessage(&message, NULL, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) {
@@ -314,7 +328,24 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
             window_size.width, window_size.height,
             &g_back_buffer);
 
-        ++x_offset;
+        int64 end_cycle_count = __rdtsc();
+
+        LARGE_INTEGER end_counter;
+        QueryPerformanceCounter(&end_counter);
+
+        int64 counter_elapsed = end_counter.QuadPart - last_counter.QuadPart;
+        int64 cycles_elapsed = end_cycle_count - last_cycle_count;
+
+        real64 ms_per_frame = (1000.0f * (real64)counter_elapsed) / (real64)performance_count_frequency.QuadPart;
+        real64 frame_per_seconds = (real64)performance_count_frequency.QuadPart / (real64)counter_elapsed;
+        real64 mega_cycles_per_frame = (real64)cycles_elapsed / (1000.0f * 1000.0f);
+
+        char buffer[256];
+        sprintf(buffer, "%.02fms - %.02fFPS - %.02fc/f\n", ms_per_frame, frame_per_seconds, mega_cycles_per_frame);
+        OutputDebugString(buffer);
+
+        last_counter = end_counter;
+        last_cycle_count = end_cycle_count; 
     }
 
     return 0;
