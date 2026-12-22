@@ -24,7 +24,7 @@ typedef int32 bool32;
 typedef float real32 ;
 typedef double real64 ;
 
-struct win32_offscreen_buffer {
+struct Win32OffscreenBuffer {
     // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
     BITMAPINFO info;
     void* memory;
@@ -33,7 +33,7 @@ struct win32_offscreen_buffer {
     int pitch;
 };
 
-struct win32_window_size {
+struct Win32WindowSize {
     int width;
     int height;
 };
@@ -159,19 +159,19 @@ internal void win32_init_dsound(HWND window_handle, int32 sample_per_second, int
 }
 
 LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_param, LPARAM l_param);
-internal void win32_resize_dib_section(win32_offscreen_buffer* buffer, LONG width, LONG height);
+internal void win32_resize_dib_section(Win32OffscreenBuffer* buffer, LONG width, LONG height);
 internal void win32_display_buffer_in_window(
     HDC device_context,
     int window_width,
     int window_height,
-    win32_offscreen_buffer* buffer);
-internal void render_weird_gradient(win32_offscreen_buffer* buffer, int x_offset, int y_offset);
-internal win32_window_size win32_get_window_size(HWND window_handle);
+    Win32OffscreenBuffer* buffer);
+internal void render_weird_gradient(Win32OffscreenBuffer* buffer, int x_offset, int y_offset);
+internal Win32WindowSize win32_get_window_size(HWND window_handle);
 internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte_to_lock, DWORD bytes_to_write);
 
 // TODO: This is a global for now
 global_variable bool g_game_running;
-global_variable win32_offscreen_buffer g_back_buffer = {};
+global_variable Win32OffscreenBuffer g_back_buffer = {};
 
 int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int show_cmd) {
     win32_load_xinput();
@@ -308,7 +308,7 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
             win32_fill_sound_buffer(&sound_output, byte_to_lock, bytes_to_write);
         }
 
-        win32_window_size window_size = win32_get_window_size(window_handle);
+        Win32WindowSize window_size = win32_get_window_size(window_handle);
         win32_display_buffer_in_window(
             device_context,
             window_size.width, window_size.height,
@@ -384,7 +384,7 @@ LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_pa
         case WM_PAINT: {
             PAINTSTRUCT Paint;
             HDC device_context = BeginPaint(window_handle, &Paint);
-            win32_window_size window_size = win32_get_window_size(window_handle);
+            Win32WindowSize window_size = win32_get_window_size(window_handle);
             win32_display_buffer_in_window(
                 device_context, 
                 window_size.width, window_size.height,
@@ -411,7 +411,7 @@ LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_pa
     return result;
 }
 
-internal void win32_resize_dib_section(win32_offscreen_buffer* buffer, LONG width, LONG height) {
+internal void win32_resize_dib_section(Win32OffscreenBuffer* buffer, LONG width, LONG height) {
     // TODO: Bulletproof this
     // Maybe don't free first, free after, then free first if that fails
     if (buffer->memory) {
@@ -447,7 +447,7 @@ internal void win32_display_buffer_in_window(
     HDC device_context,
     int window_width,
     int window_height,
-    win32_offscreen_buffer* buffer) {
+    Win32OffscreenBuffer* buffer) {
 
     // TODO: aspect ratio correction
     StretchDIBits(device_context,
@@ -457,7 +457,7 @@ internal void win32_display_buffer_in_window(
         DIB_RGB_COLORS, SRCCOPY);
 }
 
-internal void render_weird_gradient(win32_offscreen_buffer* buffer, int x_offset, int y_offset) {
+internal void render_weird_gradient(Win32OffscreenBuffer* buffer, int x_offset, int y_offset) {
     uint8* row = (uint8*)buffer->memory;
     for (int y = 0; y < buffer->height; ++y) {
         uint32* pixel = (uint32*)row;
@@ -474,7 +474,7 @@ internal void render_weird_gradient(win32_offscreen_buffer* buffer, int x_offset
     }
 }
 
-internal win32_window_size win32_get_window_size(HWND window_handle) {
+internal Win32WindowSize win32_get_window_size(HWND window_handle) {
     RECT client_rect;
     GetClientRect(window_handle, &client_rect);
     return {
