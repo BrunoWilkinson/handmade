@@ -1,10 +1,24 @@
-#include <windows.h>
+/*
+    TODO: THIS NOT A FINAL PLATFORM LAYER!!!!
+
+    - Saved game locations
+    - Getting a handle to our own executable file
+    - Asset loading path
+    - Threading (launch a thread)
+    - Raw Input (support multiple keyboards)
+    - Sleep/timeBeginPeriod
+    - ClipCursor() (for multi monitor support)
+    - FullScreen support
+    - WM_SETCURSOR (control cursor visibility)
+    - QueryCancelAutoplay
+    - WN_ACTIVATEAPP (for when we are not the actie application)
+    - Blit speed improvement
+    - Hardware acceleration (OpenGL or Direct3D or BOTH?)
+    - GetKeyboardLayout (for French keyboard, international WASD support)
+
+    Just a partial list of stuff!!
+*/
 #include <stdint.h>
-#include <xinput.h>
-#include <dsound.h>
-#include <stdio.h>
-// TODO: implement sine ourselves
-#include <math.h>
 
 #define internal static
 #define local_persist static
@@ -25,6 +39,15 @@ typedef int32 bool32;
 
 typedef float real32 ;
 typedef double real64 ;
+
+#include "handmade.cpp"
+
+#include <windows.h>
+#include <xinput.h>
+#include <dsound.h>
+#include <stdio.h>
+// TODO: implement sine ourselves
+#include <math.h>
 
 struct Win32OffscreenBuffer {
     // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
@@ -167,7 +190,6 @@ internal void win32_display_buffer_in_window(
     int window_width,
     int window_height,
     Win32OffscreenBuffer* buffer);
-internal void render_weird_gradient(Win32OffscreenBuffer* buffer, int x_offset, int y_offset);
 internal Win32WindowSize win32_get_window_size(HWND window_handle);
 internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte_to_lock, DWORD bytes_to_write);
 
@@ -295,23 +317,27 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
                     controller_vibration.wLeftMotorSpeed = 0;
                     controller_vibration.wRightMotorSpeed = 0;
                     XInputSetState(controller_index, &controller_vibration);
-                }        
+                }
             } else {
                 // NOTE: Controller is not connected
             }
         }
 
-        render_weird_gradient(&g_back_buffer, x_offset, y_offset);
+        GameOffscreenBuffer buffer;
+        buffer.memory = g_back_buffer.memory;
+        buffer.height = g_back_buffer.height;
+        buffer.width = g_back_buffer.width;
+        buffer.pitch = g_back_buffer.pitch;
+        game_update_and_render(&buffer, x_offset, y_offset);
 
         // NOTE: DirectSound output test
         DWORD play_cursor;
         DWORD write_cursor;
         if (SUCCEEDED(g_secondary_buffer->GetCurrentPosition(&play_cursor, &write_cursor))) {
             DWORD byte_to_lock = (sound_output.running_sample_index * sound_output.bytes_per_sample) % sound_output.secondary_buffer_size;
-            DWORD target_cursor = 
+            DWORD target_cursor =
                 (play_cursor + (sound_output.latency_sample_count * sound_output.bytes_per_sample)) % sound_output.secondary_buffer_size;
             DWORD bytes_to_write;
-            // TODO: we need a more accurate check than byte_to_lock == play_cursor
             if (byte_to_lock > target_cursor) {
                 bytes_to_write = sound_output.secondary_buffer_size - byte_to_lock;
                 bytes_to_write += target_cursor;
@@ -329,7 +355,6 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
             &g_back_buffer);
 
         int64 end_cycle_count = __rdtsc();
-
         LARGE_INTEGER end_counter;
         QueryPerformanceCounter(&end_counter);
 
@@ -340,12 +365,14 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         real64 frame_per_seconds = (real64)performance_count_frequency.QuadPart / (real64)counter_elapsed;
         real64 mega_cycles_per_frame = (real64)cycles_elapsed / (1000.0f * 1000.0f);
 
+#if 0
         char buffer[256];
         sprintf(buffer, "%.02fms - %.02fFPS - %.02fc/f\n", ms_per_frame, frame_per_seconds, mega_cycles_per_frame);
         OutputDebugString(buffer);
+#endif
 
         last_counter = end_counter;
-        last_cycle_count = end_cycle_count; 
+        last_cycle_count = end_cycle_count;
     }
 
     return 0;
@@ -397,7 +424,7 @@ LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_pa
                 OutputDebugString("ESCAPE KEY: ");
                 if (is_down) {
                     OutputDebugString("is_down ");
-                } 
+                }
                 if (was_down) {
                     OutputDebugString("was_down");
                 }
@@ -417,7 +444,7 @@ LRESULT win32_main_window_callback(HWND window_handle, UINT message, WPARAM w_pa
             HDC device_context = BeginPaint(window_handle, &Paint);
             Win32WindowSize window_size = win32_get_window_size(window_handle);
             win32_display_buffer_in_window(
-                device_context, 
+                device_context,
                 window_size.width, window_size.height,
                 &g_back_buffer);
             EndPaint(window_handle, &Paint);
@@ -486,23 +513,6 @@ internal void win32_display_buffer_in_window(
         0, 0, buffer->width, buffer->height,
         buffer->memory, &buffer->info,
         DIB_RGB_COLORS, SRCCOPY);
-}
-
-internal void render_weird_gradient(Win32OffscreenBuffer* buffer, int x_offset, int y_offset) {
-    uint8* row = (uint8*)buffer->memory;
-    for (int y = 0; y < buffer->height; ++y) {
-        uint32* pixel = (uint32*)row;
-        for (int x = 0; x < buffer->width; ++x) {
-            /*
-                Pixel in memory: RR GG BB xx
-            */
-            uint8 blue = (uint8)(x + x_offset);
-            uint8 green = (uint8)(y + y_offset);
-            uint8 red = 0;
-            *pixel++ = ((green << 8) | blue);
-        }
-        row += buffer->pitch;
-    }
 }
 
 internal Win32WindowSize win32_get_window_size(HWND window_handle) {

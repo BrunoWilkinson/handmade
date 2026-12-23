@@ -7,6 +7,6 @@ pushd build
 
 :: /P flag for macro issues/debugging
 
-cl -FC -Zi ..\src\win32_handmade.cpp user32.lib Gdi32.lib
+cl -DHANDMADE_WIN32=1 -FC -Zi ..\src\win32_handmade.cpp user32.lib Gdi32.lib
 
 popd
