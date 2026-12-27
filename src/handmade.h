@@ -17,7 +17,16 @@ struct GameOffscreenBuffer {
     int pitch;
 };
 
-internal void game_update_and_render(GameOffscreenBuffer* offscreen_buffer, int x_offset, int y_offset);
+struct GameSoundOutputBuffer {
+    int samples_per_second;
+    int sample_count;
+    int16* samples;
+};
+
+internal void game_update_and_render(GameOffscreenBuffer* offscreen_buffer, 
+                                    int x_offset, int y_offset,
+                                    GameSoundOutputBuffer* sound_output_buffer,
+                                    int tone_hz);
 
 #define HANDMADE_H
 #endif

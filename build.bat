@@ -2,7 +2,7 @@
 
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat" x64
 
-mkdir build
+IF NOT EXIST build mkdir build
 pushd build
 
 :: /P flag for macro issues/debugging

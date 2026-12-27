@@ -19,6 +19,8 @@
     Just a partial list of stuff!!
 */
 #include <stdint.h>
+// TODO: implement sine ourselves
+#include <math.h>
 
 #define internal static
 #define local_persist static
@@ -46,8 +48,6 @@ typedef double real64 ;
 #include <xinput.h>
 #include <dsound.h>
 #include <stdio.h>
-// TODO: implement sine ourselves
-#include <math.h>
 
 struct Win32OffscreenBuffer {
     // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
@@ -64,7 +64,7 @@ struct Win32WindowSize {
 };
 
 struct Win32SoundOutput {
-    int sample_per_seconds;
+    int samples_per_second;
     int tone_hz;
     int tone_volume;
     int wave_period;
@@ -191,7 +191,10 @@ internal void win32_display_buffer_in_window(
     int window_height,
     Win32OffscreenBuffer* buffer);
 internal Win32WindowSize win32_get_window_size(HWND window_handle);
-internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte_to_lock, DWORD bytes_to_write);
+internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, 
+                                        DWORD byte_to_lock, DWORD bytes_to_write,
+                                        GameSoundOutputBuffer* sound_buffer);
+internal void win32_clear_sound_buffer(Win32SoundOutput* sound_output);
 
 // TODO: This is a global for now
 global_variable bool g_game_running;
@@ -243,17 +246,20 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
 
     // NOTE: Sound test
     Win32SoundOutput sound_output = {};
-    sound_output.sample_per_seconds = 48000;
+    sound_output.samples_per_second = 48000;
     sound_output.tone_hz = 256;
     sound_output.tone_volume = 3000;
-    sound_output.wave_period = sound_output.sample_per_seconds / sound_output.tone_hz;
+    sound_output.wave_period = sound_output.samples_per_second / sound_output.tone_hz;
     sound_output.bytes_per_sample = sizeof(int16) * 2;
-    sound_output.latency_sample_count = sound_output.sample_per_seconds / 15;
-    sound_output.secondary_buffer_size = sound_output.sample_per_seconds * sound_output.bytes_per_sample;
+    sound_output.latency_sample_count = sound_output.samples_per_second / 15;
+    sound_output.secondary_buffer_size = sound_output.samples_per_second * sound_output.bytes_per_sample;
     sound_output.running_sample_index = 0;
+    
+    int16* samples = (int16*)VirtualAlloc(0, sound_output.secondary_buffer_size, 
+                                        MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
 
-    win32_init_dsound(window_handle, sound_output.sample_per_seconds, sound_output.secondary_buffer_size);
-    win32_fill_sound_buffer(&sound_output, 0, sound_output.latency_sample_count * sound_output.bytes_per_sample);
+    win32_init_dsound(window_handle, sound_output.samples_per_second, sound_output.secondary_buffer_size);
+    win32_clear_sound_buffer(&sound_output);
     g_secondary_buffer->Play(0, 0, DSBPLAY_LOOPING);
 
     LARGE_INTEGER last_counter;
@@ -305,7 +311,7 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
                 y_offset += stick_y / 8192;
 
                 sound_output.tone_hz = 512 + (int)(256.0f * ((real32)stick_y / 3000.0f));
-                sound_output.wave_period = sound_output.sample_per_seconds / sound_output.tone_hz;
+                sound_output.wave_period = sound_output.samples_per_second / sound_output.tone_hz;
 
                 if (button_a) {
                     XINPUT_VIBRATION controller_vibration;
@@ -322,30 +328,51 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
                 // NOTE: Controller is not connected
             }
         }
-
-        GameOffscreenBuffer buffer;
-        buffer.memory = g_back_buffer.memory;
-        buffer.height = g_back_buffer.height;
-        buffer.width = g_back_buffer.width;
-        buffer.pitch = g_back_buffer.pitch;
-        game_update_and_render(&buffer, x_offset, y_offset);
-
-        // NOTE: DirectSound output test
+        
+        DWORD byte_to_lock;
+        DWORD target_cursor;
+        DWORD bytes_to_write;
         DWORD play_cursor;
         DWORD write_cursor;
+        bool32 sound_is_valid = false;
+        /*
+            TODO: righten up sound logic so that we know where we should be
+            writing and can anticipate the time spent in the game udpate
+        */
         if (SUCCEEDED(g_secondary_buffer->GetCurrentPosition(&play_cursor, &write_cursor))) {
-            DWORD byte_to_lock = (sound_output.running_sample_index * sound_output.bytes_per_sample) % sound_output.secondary_buffer_size;
-            DWORD target_cursor =
-                (play_cursor + (sound_output.latency_sample_count * sound_output.bytes_per_sample)) % sound_output.secondary_buffer_size;
-            DWORD bytes_to_write;
+            byte_to_lock = 
+                (sound_output.running_sample_index * sound_output.bytes_per_sample) 
+                % sound_output.secondary_buffer_size;
+            target_cursor =
+                (play_cursor 
+                + (sound_output.latency_sample_count * sound_output.bytes_per_sample)) 
+                % sound_output.secondary_buffer_size;
+            bytes_to_write;
             if (byte_to_lock > target_cursor) {
                 bytes_to_write = sound_output.secondary_buffer_size - byte_to_lock;
                 bytes_to_write += target_cursor;
             } else {
                 bytes_to_write = target_cursor - byte_to_lock;
             }
-
-            win32_fill_sound_buffer(&sound_output, byte_to_lock, bytes_to_write);
+            
+            sound_is_valid = true;
+        }
+        
+        GameSoundOutputBuffer sound_output_buffer = {};
+        sound_output_buffer.samples_per_second = sound_output.samples_per_second;
+        sound_output_buffer.sample_count = bytes_to_write / sound_output.bytes_per_sample;
+        sound_output_buffer.samples = samples;
+        
+        GameOffscreenBuffer buffer;
+        buffer.memory = g_back_buffer.memory;
+        buffer.height = g_back_buffer.height;
+        buffer.width = g_back_buffer.width;
+        buffer.pitch = g_back_buffer.pitch;
+        game_update_and_render(&buffer, x_offset, y_offset, &sound_output_buffer, sound_output.tone_hz);
+        
+        // NOTE: DirectSound output test
+        if (sound_is_valid) {
+            win32_fill_sound_buffer(&sound_output, byte_to_lock, bytes_to_write, &sound_output_buffer); 
         }
 
         Win32WindowSize window_size = win32_get_window_size(window_handle);
@@ -524,7 +551,9 @@ internal Win32WindowSize win32_get_window_size(HWND window_handle) {
     };
 }
 
-internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte_to_lock, DWORD bytes_to_write) {
+internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output,
+                                        DWORD byte_to_lock, DWORD bytes_to_write,
+                                        GameSoundOutputBuffer* buffer) {
     VOID* region1;
     DWORD region1_size;
     VOID* region2;
@@ -538,29 +567,49 @@ internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, DWORD byte
         return;
     }
 
-    int16* sample_out = (int16*)region1;
+    int16* destination_sample = (int16*)region1;
+    int16* source_sample = buffer->samples;
     DWORD region1_sample_count = region1_size / sound_output->bytes_per_sample;
     for (DWORD sample_index = 0; sample_index < region1_sample_count; ++sample_index) {
-        real32 sine_value = sinf(sound_output->t_sine);
-        int16 sample_value = (int16)(sine_value * sound_output->tone_volume);
-        *sample_out++ = sample_value;
-        *sample_out++ = sample_value;
-
-        sound_output->t_sine += 2.0f * PI32 * 1.0f / (real32)sound_output->wave_period;
+        *destination_sample++ = *source_sample++;
+        *destination_sample++ = *source_sample++;
         ++sound_output->running_sample_index;
     }
 
-    sample_out = (int16*)region2;
+    destination_sample = (int16*)region2;
     DWORD region2_sample_count = region2_size / sound_output->bytes_per_sample;
     for (DWORD sample_index = 0; sample_index < region2_sample_count; ++sample_index) {
-        real32 sine_value = sinf(sound_output->t_sine);
-        int16 sample_value = (int16)(sine_value * sound_output->tone_volume);
-        *sample_out++ = sample_value;
-        *sample_out++ = sample_value;
-
-        sound_output->t_sine += 2.0f * PI32 * 1.0f / (real32)sound_output->wave_period;
+        *destination_sample++ = *source_sample++;
+        *destination_sample++ = *source_sample++;
         ++sound_output->running_sample_index;
     }
 
+    g_secondary_buffer->Unlock(region1, region1_size, region2, region2_size);
+}
+
+internal void win32_clear_sound_buffer(Win32SoundOutput* sound_output) {
+    VOID* region1;
+    DWORD region1_size;
+    VOID* region2;
+    DWORD region2_size;
+    if (!SUCCEEDED(g_secondary_buffer->Lock(
+        0, sound_output->secondary_buffer_size,
+        &region1, &region1_size,
+        &region2, &region2_size,
+        0))) {
+        // TODO: logging
+        return;
+    }
+ 
+    uint8* destination_sample = (uint8*)region1;
+    for (DWORD byte_index = 0; byte_index < region1_size; ++byte_index) {
+        *destination_sample++ = 0;
+    }
+    
+    destination_sample = (uint8*)region2;
+    for (DWORD byte_index = 0; byte_index < region2_size; ++byte_index) {
+        *destination_sample++ = 0;
+    }
+    
     g_secondary_buffer->Unlock(region1, region1_size, region2, region2_size);
 }
