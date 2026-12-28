@@ -49,31 +49,7 @@ typedef double real64 ;
 #include <dsound.h>
 #include <stdio.h>
 
-struct Win32OffscreenBuffer {
-    // NOTE: Pixels are always 32-bit wide, Memory Order BB GG RR xx
-    BITMAPINFO info;
-    void* memory;
-    int height;
-    int width;
-    int pitch;
-};
-
-struct Win32WindowSize {
-    int width;
-    int height;
-};
-
-struct Win32SoundOutput {
-    int samples_per_second;
-    int tone_hz;
-    int tone_volume;
-    int wave_period;
-    int bytes_per_sample;
-    int32 secondary_buffer_size;
-    uint32 running_sample_index;
-    real32 t_sine;
-    int latency_sample_count;
-};
+#include "win32_handmade.h"
 
 // NOTE: XInputGetState
 #define XINPUT_GET_STATE(name) DWORD WINAPI name(DWORD dwUserIndex, XINPUT_STATE* pState)
@@ -191,11 +167,14 @@ internal void win32_display_buffer_in_window(
     int window_height,
     Win32OffscreenBuffer* buffer);
 internal Win32WindowSize win32_get_window_size(HWND window_handle);
-internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output, 
+internal void win32_fill_sound_buffer(Win32SoundOutput* sound_output,
                                         DWORD byte_to_lock, DWORD bytes_to_write,
                                         GameSoundOutputBuffer* sound_buffer);
 internal void win32_clear_sound_buffer(Win32SoundOutput* sound_output);
-
+internal void win32_process_xinput_digital_button(DWORD xinput_button_state,
+                                            DWORD button_bit,
+                                            GameButtonState* old_state,
+                                            GameButtonState* new_state);
 // TODO: This is a global for now
 global_variable bool g_game_running;
 global_variable Win32OffscreenBuffer g_back_buffer = {};
@@ -240,27 +219,24 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     HDC device_context = GetDC(window_handle);
     g_game_running = true;
 
-    // NOTE: Graphics test
-    int x_offset = 0;
-    int y_offset = 0;
-
     // NOTE: Sound test
     Win32SoundOutput sound_output = {};
     sound_output.samples_per_second = 48000;
-    sound_output.tone_hz = 256;
-    sound_output.tone_volume = 3000;
-    sound_output.wave_period = sound_output.samples_per_second / sound_output.tone_hz;
     sound_output.bytes_per_sample = sizeof(int16) * 2;
     sound_output.latency_sample_count = sound_output.samples_per_second / 15;
     sound_output.secondary_buffer_size = sound_output.samples_per_second * sound_output.bytes_per_sample;
     sound_output.running_sample_index = 0;
-    
-    int16* samples = (int16*)VirtualAlloc(0, sound_output.secondary_buffer_size, 
-                                        MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
 
     win32_init_dsound(window_handle, sound_output.samples_per_second, sound_output.secondary_buffer_size);
     win32_clear_sound_buffer(&sound_output);
     g_secondary_buffer->Play(0, 0, DSBPLAY_LOOPING);
+    
+    int16* samples = (int16*)VirtualAlloc(0, sound_output.secondary_buffer_size,
+                                        MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
+    
+    GameInput inputs[2] = {};
+    GameInput* new_input = &inputs[0];
+    GameInput* old_input = &inputs[1];
 
     LARGE_INTEGER last_counter;
     QueryPerformanceCounter(&last_counter);
@@ -282,8 +258,16 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         }
 
         // TODO: Should we poll this more frequently
+        int max_controller_count = XUSER_MAX_COUNT;
+        if (max_controller_count > ArrayCount(new_input->controllers)) {
+            max_controller_count = ArrayCount(new_input->controllers);
+        }
+ 
         DWORD dw_result;
-        for (DWORD controller_index = 0; controller_index < XUSER_MAX_COUNT; controller_index++) {
+        for (DWORD controller_index = 0; controller_index < max_controller_count; controller_index++) {
+            GameControllerInput* old_controller = &old_input->controllers[controller_index];
+            GameControllerInput* new_controller = &new_input->controllers[controller_index];
+        
             XINPUT_STATE controller_state;
             ZeroMemory(&controller_state, sizeof(XINPUT_STATE));
             if (XInputGetState_(controller_index, &controller_state) == ERROR_SUCCESS) {
@@ -291,44 +275,85 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
                 // TODO: See if ControllerState.dwPacketNumber increments too rapidly
                 XINPUT_GAMEPAD* gamepad = &controller_state.Gamepad;
 
-                bool up                = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_UP);
-                bool down              = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN);
-                bool left              = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT);
-                bool right             = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT);
-                bool start             = (gamepad->wButtons & XINPUT_GAMEPAD_START);
-                bool back              = (gamepad->wButtons & XINPUT_GAMEPAD_BACK);
-                bool left_shoulder     = (gamepad->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER);
-                bool right_shoulder    = (gamepad->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER);
-                bool button_a          = (gamepad->wButtons & XINPUT_GAMEPAD_A);
-                bool button_b          = (gamepad->wButtons & XINPUT_GAMEPAD_B);
-                bool button_x          = (gamepad->wButtons & XINPUT_GAMEPAD_X);
-                bool button_y          = (gamepad->wButtons & XINPUT_GAMEPAD_Y);
+                // TODO: dpad
+                bool up    = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_UP);
+                bool down  = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN);
+                bool left  = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT);
+                bool right = (gamepad->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT);
+                
+                new_controller->start_x = old_controller->end_x;
+                new_controller->start_y = old_controller->end_y;
+                new_controller->is_analog = true;
+                
+                // TODO: Min/Max macros!!
+                /*
+                    TODO: we will do deadzone handling later using
+                    XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE
+                    XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE
+                */
 
+                // TODO: collapse to a single function
+                real32 x;
+                if (gamepad->sThumbLX < 0) {
+                    x = (real32)gamepad->sThumbLX / 32768.0f;
+                } else {
+                    x = (real32)gamepad->sThumbLX / 32768.0f;
+                }
+                new_controller->min_x = x;
+                new_controller->max_x = x;
+                new_controller->end_x = x;
+                
+                real32 y;
+                if (gamepad->sThumbLY < 0) {
+                    y = (real32)gamepad->sThumbLY / 32768.0f;
+                } else {
+                    y = (real32)gamepad->sThumbLY / 32768.0f;
+                }
+                new_controller->min_y = y;
+                new_controller->max_y = y;
+                new_controller->end_y = y;           
+                
                 int16 stick_x = gamepad->sThumbLX;
                 int16 stick_y = gamepad->sThumbLY;
+                
+                
+                win32_process_xinput_digital_button(gamepad->wButtons, 
+                                            XINPUT_GAMEPAD_A,
+                                            &old_controller->down,
+                                            &new_controller->down);
+                
+                win32_process_xinput_digital_button(gamepad->wButtons, 
+                                            XINPUT_GAMEPAD_B,
+                                            &old_controller->right,
+                                            &new_controller->right);
+                                                                                       
+                win32_process_xinput_digital_button(gamepad->wButtons, 
+                                            XINPUT_GAMEPAD_X,
+                                            &old_controller->left,
+                                            &new_controller->left);
+                
+                win32_process_xinput_digital_button(gamepad->wButtons, 
+                                            XINPUT_GAMEPAD_Y,
+                                            &old_controller->up,
+                                            &new_controller->up);
+                
+                win32_process_xinput_digital_button(gamepad->wButtons, 
+                                            XINPUT_GAMEPAD_LEFT_SHOULDER,
+                                            &old_controller->left_shoulder,
+                                            &new_controller->left_shoulder);
 
-                x_offset += stick_x / 8192;
-                y_offset += stick_y / 8192;
-
-                sound_output.tone_hz = 512 + (int)(256.0f * ((real32)stick_y / 3000.0f));
-                sound_output.wave_period = sound_output.samples_per_second / sound_output.tone_hz;
-
-                if (button_a) {
-                    XINPUT_VIBRATION controller_vibration;
-                    controller_vibration.wLeftMotorSpeed = 60000;
-                    controller_vibration.wRightMotorSpeed = 60000;
-                    XInputSetState(controller_index, &controller_vibration);
-                } else {
-                    XINPUT_VIBRATION controller_vibration;
-                    controller_vibration.wLeftMotorSpeed = 0;
-                    controller_vibration.wRightMotorSpeed = 0;
-                    XInputSetState(controller_index, &controller_vibration);
-                }
+                win32_process_xinput_digital_button(gamepad->wButtons, 
+                                            XINPUT_GAMEPAD_RIGHT_SHOULDER,
+                                            &old_controller->right_shoulder,
+                                            &new_controller->right_shoulder);
+                
+                // bool start = (gamepad->wButtons & XINPUT_GAMEPAD_START);
+                // bool back  = (gamepad->wButtons & XINPUT_GAMEPAD_BACK);
             } else {
                 // NOTE: Controller is not connected
             }
         }
-        
+
         DWORD byte_to_lock;
         DWORD target_cursor;
         DWORD bytes_to_write;
@@ -340,12 +365,12 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
             writing and can anticipate the time spent in the game udpate
         */
         if (SUCCEEDED(g_secondary_buffer->GetCurrentPosition(&play_cursor, &write_cursor))) {
-            byte_to_lock = 
-                (sound_output.running_sample_index * sound_output.bytes_per_sample) 
+            byte_to_lock =
+                (sound_output.running_sample_index * sound_output.bytes_per_sample)
                 % sound_output.secondary_buffer_size;
             target_cursor =
-                (play_cursor 
-                + (sound_output.latency_sample_count * sound_output.bytes_per_sample)) 
+                (play_cursor
+                + (sound_output.latency_sample_count * sound_output.bytes_per_sample))
                 % sound_output.secondary_buffer_size;
             bytes_to_write;
             if (byte_to_lock > target_cursor) {
@@ -354,25 +379,25 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
             } else {
                 bytes_to_write = target_cursor - byte_to_lock;
             }
-            
+
             sound_is_valid = true;
         }
-        
+
         GameSoundOutputBuffer sound_output_buffer = {};
         sound_output_buffer.samples_per_second = sound_output.samples_per_second;
         sound_output_buffer.sample_count = bytes_to_write / sound_output.bytes_per_sample;
         sound_output_buffer.samples = samples;
-        
+
         GameOffscreenBuffer buffer;
         buffer.memory = g_back_buffer.memory;
         buffer.height = g_back_buffer.height;
         buffer.width = g_back_buffer.width;
         buffer.pitch = g_back_buffer.pitch;
-        game_update_and_render(&buffer, x_offset, y_offset, &sound_output_buffer, sound_output.tone_hz);
-        
+        game_update_and_render(new_input, &buffer, &sound_output_buffer);
+
         // NOTE: DirectSound output test
         if (sound_is_valid) {
-            win32_fill_sound_buffer(&sound_output, byte_to_lock, bytes_to_write, &sound_output_buffer); 
+            win32_fill_sound_buffer(&sound_output, byte_to_lock, bytes_to_write, &sound_output_buffer);
         }
 
         Win32WindowSize window_size = win32_get_window_size(window_handle);
@@ -400,6 +425,11 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
 
         last_counter = end_counter;
         last_cycle_count = end_cycle_count;
+        
+        GameInput* temp = new_input;
+        new_input = old_input;
+        old_input = new_input;
+        // TODO: should I clear these ??
     }
 
     return 0;
@@ -600,16 +630,24 @@ internal void win32_clear_sound_buffer(Win32SoundOutput* sound_output) {
         // TODO: logging
         return;
     }
- 
+
     uint8* destination_sample = (uint8*)region1;
     for (DWORD byte_index = 0; byte_index < region1_size; ++byte_index) {
         *destination_sample++ = 0;
     }
-    
+
     destination_sample = (uint8*)region2;
     for (DWORD byte_index = 0; byte_index < region2_size; ++byte_index) {
         *destination_sample++ = 0;
     }
-    
+
     g_secondary_buffer->Unlock(region1, region1_size, region2, region2_size);
+}
+
+internal void win32_process_xinput_digital_button(DWORD xinput_button_state, 
+                                            DWORD button_bit,
+                                            GameButtonState* old_state,
+                                            GameButtonState* new_state) {
+   new_state->pressed = ((xinput_button_state & button_bit) == button_bit);
+   new_state->half_transition_count = (old_state->pressed != new_state->pressed) ? 1 : 0;
 }
