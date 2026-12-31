@@ -40,27 +40,34 @@ internal void render_weird_gradient(GameOffscreenBuffer* buffer, int x_offset, i
 // sound_output.tone_hz = 512 + (int)(256.0f * ((real32)stick_y / 3000.0f));
 // sound_output.wave_period = sound_output.samples_per_second / sound_output.tone_hz;
 
-internal void game_update_and_render(GameInput* input,
+internal void game_update_and_render(GameMemory* memory,
+                                    GameInput* input,
                                     GameOffscreenBuffer* offscreen_buffer,
                                     GameSoundOutputBuffer* sound_output_buffer) {
-    local_persist int x_offset = 0;
-    local_persist int y_offset = 0;
-    local_persist int tone_hz = 256;
+    Assert(sizeof(GameState) <= memory->permanent_storage_size)
+                                    
+    GameState* game_state = (GameState*)memory->permanent_storage;
+    if (!memory->is_initialized) {
+        game_state->tone_hz = 256;
+      
+        // TODO: this maybe be more appropriate to do in the platform layer
+        memory->is_initialized = true;
+    }
     
     GameControllerInput* input_0 = &input->controllers[0];
     if (input_0->is_analog) {
         // NOTE: Use analog movement tuning
-        x_offset += (int)(4.0f * input_0->end_x);
-        tone_hz = 250 + (int)(120.0f * input_0->end_y);
+        game_state->blue_offset += (int)(4.0f * input_0->end_x);
+        game_state->tone_hz = 250 + (int)(120.0f * input_0->end_y);
     } else {
         // NOTE: Use digital movement tuning
     }
     
     if (input_0->down.pressed) {
-        y_offset += 1;
+        game_state->green_offset += 1;
     }
     
     // TODO: Allow sample offsets here for more robust platform options
-    game_output_sound(sound_output_buffer, tone_hz);
-    render_weird_gradient(offscreen_buffer, x_offset, y_offset);
+    game_output_sound(sound_output_buffer, game_state->tone_hz);
+    render_weird_gradient(offscreen_buffer, game_state->blue_offset, game_state->green_offset);
 }

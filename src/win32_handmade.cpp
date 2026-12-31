@@ -233,6 +233,29 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
     
     int16* samples = (int16*)VirtualAlloc(0, sound_output.secondary_buffer_size,
                                         MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
+
+#if HANDMADE_INTERNAL
+    LPVOID base_address = (LPVOID)Terabytes(2);
+#else
+    LPVOID base_address = 0;
+#endif
+
+    GameMemory game_memory = {};
+    game_memory.permanent_storage_size = Megabytes(64);
+    game_memory.transient_storage_size = Gigabytes(4);
+    uint64 total_size = game_memory.permanent_storage_size + game_memory.transient_storage_size;
+    game_memory.permanent_storage = VirtualAlloc(0, total_size,
+                                                MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
+    
+    game_memory.transient_storage = (uint8*)game_memory.permanent_storage +
+                                    game_memory.permanent_storage_size;
+    
+    if (samples == NULL ||
+        game_memory.permanent_storage == NULL || 
+        game_memory.transient_storage == NULL) {
+        // TODO: Logging
+        return 0;
+    } 
     
     GameInput inputs[2] = {};
     GameInput* new_input = &inputs[0];
@@ -393,7 +416,8 @@ int WinMain(HINSTANCE instance, HINSTANCE prev_instance, LPSTR cmd_line, int sho
         buffer.height = g_back_buffer.height;
         buffer.width = g_back_buffer.width;
         buffer.pitch = g_back_buffer.pitch;
-        game_update_and_render(new_input, &buffer, &sound_output_buffer);
+        
+        game_update_and_render(&game_memory, new_input, &buffer, &sound_output_buffer);
 
         // NOTE: DirectSound output test
         if (sound_is_valid) {
